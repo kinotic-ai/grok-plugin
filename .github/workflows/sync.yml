@@ -1,0 +1,49 @@
+name: Sync from agent-plugin
+
+on:
+  schedule:
+    - cron: '23 14 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  pull-requests: write
+
+concurrency:
+  group: sync
+
+jobs:
+  sync:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Copy the skills and commands
+        run: scripts/sync.sh 2>&1 | tee "$RUNNER_TEMP/sync.log"
+        shell: bash
+
+      - name: Open or update the pull request
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          git add -A
+          if git diff --cached --quiet; then
+            echo "Already in sync."
+            exit 0
+          fi
+          version="$(jq -r .version .grok-plugin/plugin.json)"
+          title="Sync kinotic $version from agent-plugin"
+          { echo "Copied by the sync workflow."; echo; echo '```'; cat "$RUNNER_TEMP/sync.log"; echo '```'; } > "$RUNNER_TEMP/body.md"
+
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git switch -c sync/agent-plugin
+          git commit -qm "$title"
+          git push --force origin sync/agent-plugin
+
+          number="$(gh pr list --head sync/agent-plugin --state open --json number --jq '.[0].number // empty')"
+          if [ -n "$number" ]; then
+            gh pr edit "$number" --title "$title" --body-file "$RUNNER_TEMP/body.md"
+          else
+            gh pr create --base main --head sync/agent-plugin --title "$title" --body-file "$RUNNER_TEMP/body.md"
+          fi
